@@ -32,6 +32,7 @@
 #include <libopencm3/dispatch/nvic.h>
 #include <libopencm3/lpc43xx/rgu.h>
 #include <libopencm3/lpc43xx/usb.h>
+#include "./../hackrf_usb/uart.h"
 
 usb_device_t* usb_device_usb0 = 0;
 
@@ -185,6 +186,14 @@ void usb_endpoint_prime(
 {
 	usb_queue_head_t* const qh = usb_queue_head(endpoint->address);
 
+	// uart_printf("PRIME ep=0x%02x td=%p qh=%p next=%p total=%08lx\n\r",
+    //         endpoint->address,
+    //         first_td,
+    //         qh,
+    //         qh->next_dtd_pointer,
+    //         qh->total_bytes);
+
+
 	qh->next_dtd_pointer = first_td;
 	qh->total_bytes &=
 		~(USB_TD_DTD_TOKEN_STATUS_ACTIVE | USB_TD_DTD_TOKEN_STATUS_HALTED);
@@ -195,6 +204,11 @@ void usb_endpoint_prime(
 	} else {
 		USB0_ENDPTPRIME = USB0_ENDPTPRIME_PERB(1 << endpoint_number);
 	}
+
+
+// uart_printf("AFTER PRIME ep=0x%02x ENDPTPRIME=%08lx",
+//             endpoint->address,
+//             USB0_ENDPTPRIME);
 }
 
 static bool usb_endpoint_is_priming(const usb_endpoint_t* const endpoint)
@@ -636,14 +650,16 @@ static void usb_check_for_transfer_events(void)
 
 void usb0_isr(void)
 {
+	
 	const uint32_t status = usb_get_status();
 
 	if (status == 0) {
 		// Nothing to do.
 		return;
 	}
-
+	// uart_printf("usb0_isr entry status=0x%08lx\n\r", status);
 	if (status & USB0_USBSTS_D_UI) {
+		// uart_printf("usb0_isr: UI status=0x%08lx\n\r", status);
 		// USB:
 		// - Completed transaction transfer descriptor has IOC set.
 		// - Short packet detected.

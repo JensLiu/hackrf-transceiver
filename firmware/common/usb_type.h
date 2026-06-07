@@ -157,6 +157,7 @@ struct usb_endpoint_t {
 	usb_endpoint_t* const out;
 	void (*setup_complete)(usb_endpoint_t* const endpoint);
 	void (*transfer_complete)(usb_endpoint_t* const endpoint);
+	volatile bool transfer_done;   // ⭐ THIS IS WHAT YOU ARE MISSING
 };
 
 #endif //__USB_TYPE_H__

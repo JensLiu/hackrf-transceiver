@@ -52,6 +52,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "uart.h"
+//#include "UART_protocol.h"
 
 #include "usb_endpoint.h"
 
@@ -59,6 +60,8 @@
 #include <math.h>
 #include "gpio_lpc.h"	
 #include "gpio.h"
+
+//#include "sdr_ctrl_bridge.h"
 
 
 
@@ -95,6 +98,15 @@ typedef struct {
 set_sample_r_params_t set_sample_r_params;
 
 volatile bool usb_ready = true;
+
+
+extern volatile bool usb_send_ready = false;
+extern volatile bool usb_receive_ready = false;
+
+
+extern volatile bool usb_send_queued = false;
+extern volatile bool usb_receive_queued = false;
+
 uint8_t current_tx_buf = 0;
 volatile uint32_t usb_overflow_count = 0;
 
@@ -108,10 +120,10 @@ usb_request_status_t usb_vendor_request_set_baseband_filter_bandwidth(
 	const usb_transfer_stage_t stage)
 {
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_baseband_filter_bandwidth SETUP index=%u value=%u\n",
-			endpoint->setup.index,
-			endpoint->setup.value);
+		// uart_printf(
+		// 	"usb_vendor_request_set_baseband_filter_bandwidth SETUP index=%u value=%u\n",
+		// 	endpoint->setup.index,
+		// 	endpoint->setup.value);
 		const uint32_t bandwidth =
 			(endpoint->setup.index << 16) | endpoint->setup.value;
 		radio_error_t result = radio_set_filter(
@@ -124,7 +136,7 @@ usb_request_status_t usb_vendor_request_set_baseband_filter_bandwidth(
 				&radio,
 				RADIO_CHANNEL0,
 				RADIO_FILTER_BASEBAND);
-			uart_printf("set_filter_bw(%u) real=%u\n", bandwidth, real.hz);
+			//uart_printf("set_filter_bw(%u) real=%u\n", bandwidth, real.hz);
 			hackrf_ui()->set_filter_bw(real.hz);
 			usb_transfer_schedule_ack(endpoint->in);
 			return USB_REQUEST_STATUS_OK;
@@ -140,10 +152,10 @@ usb_request_status_t usb_vendor_request_set_freq(
 	const usb_transfer_stage_t stage)
 {
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_freq SETUP freq_mhz=%u freq_hz=%u\n",
-			set_freq_params.freq_mhz,
-			set_freq_params.freq_hz);
+		// uart_printf(
+		// 	"usb_vendor_request_set_freq SETUP freq_mhz=%u freq_hz=%u\n",
+		// 	set_freq_params.freq_mhz,
+		// 	set_freq_params.freq_hz);
 		usb_transfer_schedule_block(
 			endpoint->out,
 			&set_freq_params,
@@ -152,10 +164,10 @@ usb_request_status_t usb_vendor_request_set_freq(
 			NULL);
 		return USB_REQUEST_STATUS_OK;
 	} else if (stage == USB_TRANSFER_STAGE_DATA) {
-		uart_printf(
-			"usb_vendor_request_set_freq DATA freq_mhz=%u freq_hz=%u\n",
-			set_freq_params.freq_mhz,
-			set_freq_params.freq_hz);
+		// uart_printf(
+		// 	"usb_vendor_request_set_freq DATA freq_mhz=%u freq_hz=%u\n",
+		// 	set_freq_params.freq_mhz,
+		// 	set_freq_params.freq_hz);
 		const uint64_t freq =
 			set_freq_params.freq_mhz * 1000000ULL + set_freq_params.freq_hz;
 		radio_error_t result = radio_set_frequency(
@@ -178,11 +190,11 @@ usb_request_status_t usb_vendor_request_set_freq_explicit(
 	const usb_transfer_stage_t stage)
 {
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_freq_explicit SETUP if_freq_hz=%llu lo_freq_hz=%llu path=%u\n",
-			explicit_params.if_freq_hz,
-			explicit_params.lo_freq_hz,
-			explicit_params.path);
+		// uart_printf(
+		// 	"usb_vendor_request_set_freq_explicit SETUP if_freq_hz=%llu lo_freq_hz=%llu path=%u\n",
+		// 	explicit_params.if_freq_hz,
+		// 	explicit_params.lo_freq_hz,
+		// 	explicit_params.path);
 		usb_transfer_schedule_block(
 			endpoint->out,
 			&explicit_params,
@@ -191,11 +203,11 @@ usb_request_status_t usb_vendor_request_set_freq_explicit(
 			NULL);
 		return USB_REQUEST_STATUS_OK;
 	} else if (stage == USB_TRANSFER_STAGE_DATA) {
-		uart_printf(
-			"usb_vendor_request_set_freq_explicit DATA if_freq_hz=%llu lo_freq_hz=%llu path=%u\n",
-			explicit_params.if_freq_hz,
-			explicit_params.lo_freq_hz,
-			explicit_params.path);
+		// uart_printf(
+		// 	"usb_vendor_request_set_freq_explicit DATA if_freq_hz=%llu lo_freq_hz=%llu path=%u\n",
+		// 	explicit_params.if_freq_hz,
+		// 	explicit_params.lo_freq_hz,
+		// 	explicit_params.path);
 		radio_error_t result = radio_set_frequency(
 			&radio,
 			RADIO_CHANNEL0,
@@ -218,10 +230,10 @@ usb_request_status_t usb_vendor_request_set_sample_rate_frac(
 	const usb_transfer_stage_t stage)
 {
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_sample_rate_frac SETUP freq_hz=%u divider=%u\n",
-			set_sample_r_params.freq_hz,
-			set_sample_r_params.divider);
+		// uart_printf(
+		// 	"usb_vendor_request_set_sample_rate_frac SETUP freq_hz=%u divider=%u\n",
+		// 	set_sample_r_params.freq_hz,
+		// 	set_sample_r_params.divider);
 		usb_transfer_schedule_block(
 			endpoint->out,
 			&set_sample_r_params,
@@ -230,10 +242,10 @@ usb_request_status_t usb_vendor_request_set_sample_rate_frac(
 			NULL);
 		return USB_REQUEST_STATUS_OK;
 	} else if (stage == USB_TRANSFER_STAGE_DATA) {
-		uart_printf(
-			"usb_vendor_request_set_sample_rate_frac DATA freq_hz=%u divider=%u\n",
-			set_sample_r_params.freq_hz,
-			set_sample_r_params.divider);
+		// uart_printf(
+		// 	"usb_vendor_request_set_sample_rate_frac DATA freq_hz=%u divider=%u\n",
+		// 	set_sample_r_params.freq_hz,
+		// 	set_sample_r_params.divider);
 		radio_error_t result = radio_set_sample_rate(
 			&radio,
 			RADIO_CHANNEL0,
@@ -260,9 +272,9 @@ usb_request_status_t usb_vendor_request_set_amp_enable(
 	radio_gain_t on = {.enable = true};
 
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_amp_enable SETUP value=%u\n",
-			endpoint->setup.value);
+		// uart_printf(
+		// 	"usb_vendor_request_set_amp_enable SETUP value=%u\n",
+		// 	endpoint->setup.value);
 		switch (endpoint->setup.value) {
 		case 0:
 			radio_set_gain(&radio, RADIO_CHANNEL0, RADIO_GAIN_RF_AMP, off);
@@ -285,9 +297,9 @@ usb_request_status_t usb_vendor_request_set_lna_gain(
 	const usb_transfer_stage_t stage)
 {
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_lna_gain SETUP index=%u\n",
-			endpoint->setup.index);
+		// uart_printf(
+		// 	"usb_vendor_request_set_lna_gain SETUP index=%u\n",
+		// 	endpoint->setup.index);
 		radio_gain_t gain = {.db = endpoint->setup.index};
 		uint8_t value =
 			radio_set_gain(&radio, RADIO_CHANNEL0, RADIO_GAIN_RX_LNA, gain);
@@ -312,9 +324,9 @@ usb_request_status_t usb_vendor_request_set_vga_gain(
 	const usb_transfer_stage_t stage)
 {
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_vga_gain SETUP index=%u\n",
-			endpoint->setup.index);
+		// uart_printf(
+		// 	"usb_vendor_request_set_vga_gain SETUP index=%u\n",
+		// 	endpoint->setup.index);
 		radio_gain_t gain = {.db = endpoint->setup.index};
 		uint8_t value =
 			radio_set_gain(&radio, RADIO_CHANNEL0, RADIO_GAIN_RX_VGA, gain);
@@ -339,9 +351,9 @@ usb_request_status_t usb_vendor_request_set_txvga_gain(
 	const usb_transfer_stage_t stage)
 {
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_txvga_gain SETUP index=%u\n",
-			endpoint->setup.index);
+		// uart_printf(
+		// 	"usb_vendor_request_set_txvga_gain SETUP index=%u\n",
+		// 	endpoint->setup.index);
 		radio_gain_t gain = {.db = endpoint->setup.index};
 		uint8_t value =
 			radio_set_gain(&radio, RADIO_CHANNEL0, RADIO_GAIN_TX_VGA, gain);
@@ -369,9 +381,9 @@ usb_request_status_t usb_vendor_request_set_antenna_enable(
 	radio_antenna_t on = {.enable = true};
 
 	if (stage == USB_TRANSFER_STAGE_SETUP) {
-		uart_printf(
-			"usb_vendor_request_set_antenna_enable SETUP value=%u\n",
-			endpoint->setup.value);
+		// uart_printf(
+		// 	"usb_vendor_request_set_antenna_enable SETUP value=%u\n",
+		// 	endpoint->setup.value);
 		switch (endpoint->setup.value) {
 		case 0:
 			radio_set_antenna(
@@ -441,7 +453,7 @@ static void tx_set_bit_pattern(const uint8_t* bits, uint32_t len)
 
 static void tx_set_default_pattern(void)
 {
-	static const uint8_t default_pattern[] = CUSTOM_BYTE_PATTERN;
+	static const uint8_t default_pattern[] = {0x9B, 0x8D, 0xD2, 0xCE, 0x58, 0xB9};
 	tx_set_bit_pattern(default_pattern, sizeof(default_pattern));
 }
 
@@ -467,7 +479,7 @@ bool fill_data_buffer(uint8_t* buffer, uint32_t len, uint32_t* _unused_phase)
         (SINE_FREQ * SINE_TABLE_SIZE) / TX_SAMPLE_RATE;
 
     uint32_t total_samples = len / BYTES_PER_SAMPLE;
-    
+
 	for (uint32_t s = 0; s < total_samples; s++) {
 
         uint32_t i = s * BYTES_PER_SAMPLE;
@@ -628,6 +640,24 @@ void transceiver_bulk_transfer_complete(void* user_data, unsigned int bytes_tran
 	(void) user_data;
 	m0_state.m4_count += bytes_transferred;
 	usb_ready = true;
+	usb_receive_ready = true;
+	usb_send_ready = true;
+}
+void transceiver_bulk_transfer_in_complete(void* user_data, unsigned int bytes_transferred)
+{
+	(void) user_data;
+	m0_state.m4_count += bytes_transferred;
+	usb_ready = true;
+	usb_send_ready = true;
+}
+void transceiver_bulk_transfer_out_complete(void* user_data, unsigned int bytes_transferred)
+{
+	//uart_printf("CALLBACK CALLED\n\r");
+	uart_printf("OUT callback: %u bytes\n\r",bytes_transferred);
+	(void) user_data;
+	m0_state.m4_count += bytes_transferred;
+	usb_ready = true;
+	usb_receive_ready = true;
 }
 
 float _rx_lut[0xff];
@@ -637,7 +667,7 @@ void init_rx_lookup_table(void)
 	for (unsigned int i = 0; i <= 0xff; i++) {
 		_rx_lut[i] = ((float) ((int8_t) i)) * (1.0f / 128.0f);
 	}
-	uart_printf("RX Lookup Table initialised\n");
+	// uart_printf("RX Lookup Table initialised\n");
 }
 
 void off_mode(uint32_t seq)
@@ -649,6 +679,8 @@ void off_mode(uint32_t seq)
 
 void phy_tx_step(packet_t* pkt_out, uint8_t dst)
 {
+	uint8_t dat = (mac_device_id + 1) % N;
+	uint8_t tx_buffer[RX_BIT_PACKET_SIZE_DEBUG]; // Separate buffer for USB transfers
 
     init_sine_table();
     // === Build MAC frame (BYTE STREAM, not bit stream) ===
@@ -814,8 +846,22 @@ bool phy_rx_step(packet_t* pkt_in, mac_frame_t* frame)
 	led_on(LED2);
 	led_off(LED3);
 	uint32_t waiting_for_preamble_since = 0;
+
+	/* Wall-clock safety: return 0 if no frame completes within ~1 second.
+	 * The per-state timeout only counts in STATE_IDLE; if a spurious preamble
+	 * traps the FSM in STATE_REFINE_SYNC or STATE_LOCKED it would spin forever
+	 * without this guard. */
+	SAFE_DEMCR     |= SAFE_TRCENA;
+	SAFE_DWT_CONTROL |= SAFE_CYCCNTENA;
+	uint32_t phy_rx_t0 = SAFE_DWT_CYCCNT;
+
 	while (data_received) {
 
+		if ((SAFE_DWT_CYCCNT - phy_rx_t0) > 204000000U) { /* ~1 s at 204 MHz */
+			uart_printf("phy_rx_step: 1s wall-clock timeout\n\r");
+			mac_reset_rx();
+			return 0;
+		}
 
 		uint32_t backlog = m0_state.m0_count - consume_count;
 
@@ -874,9 +920,9 @@ bool phy_rx_step(packet_t* pkt_in, mac_frame_t* frame)
 						} 
 
 						waiting_for_preamble_since++;
-						if(5000 < waiting_for_preamble_since)
+						if(500 < waiting_for_preamble_since) // +- x seconds
 						{
-							return false;   // no preamble arrived in time
+							return 0;   // no preamble arrived in time
 						}
 
 					}
@@ -981,31 +1027,38 @@ bool phy_rx_step(packet_t* pkt_in, mac_frame_t* frame)
 		
 
 	}
-
-/* 	for(uint32_t i =0 ; i < frame->payload_size ; i){
-		memcpy(tx_buffer, &frame->payload[i], RX_BIT_PACKET_SIZE_DEBUG);
-				usb_transfer_schedule_block(
-					&usb_endpoint_bulk_in,
-					tx_buffer,
-					RX_BIT_PACKET_SIZE_DEBUG,
-					transceiver_bulk_transfer_complete,
-					NULL);
-				while (!usb_endpoint_bulk_in.transfer_complete) {
-					__asm__("nop");
-					}
-				i+=RX_BIT_PACKET_SIZE_DEBUG;
-	} */
-
+	// if(mac_device_id == 0x02){
+	// 	frame->payload_size= 5;
+	// 	frame->payload[0]=0x01;
+	// 	frame->payload[1]=0x02;
+	// 	frame->payload[2]=0x03;
+	// 	frame->payload[3]=0x04;
+	// 	frame->payload[4]=0x05;
+	// 	for(uint32_t i =0 ; i < frame->payload_size ; i){
+	// 		memcpy(tx_buffer, &(frame->payload[i]), RX_BIT_PACKET_SIZE_DEBUG);
+	// 				//uart_printf("Receiver schedule block\n\r");
+	// 				usb_transfer_schedule_block(
+	// 					&usb_endpoint_bulk_in,
+	// 					tx_buffer,
+	// 					RX_BIT_PACKET_SIZE_DEBUG,
+	// 					transceiver_bulk_transfer_complete,
+	// 					NULL);
+	// 				while (!usb_endpoint_bulk_in.transfer_complete) {
+	// 					__asm__("nop");
+	// 					} 
+	// 				i+=RX_BIT_PACKET_SIZE_DEBUG;
+	// 	}
+	// }
 
 
 	if(frame->next_tx == mac_device_id){
-		return true;
-
-	}
-	else{
-		return false;
+		return 1;
+		}
+		else{
+		return 2;
 	}
 
 	transceiver_shutdown();
 }
+
 

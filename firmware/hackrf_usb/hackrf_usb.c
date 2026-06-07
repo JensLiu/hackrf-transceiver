@@ -23,6 +23,7 @@
 
 #include <stddef.h>
 #include <string.h>
+#include <stdio.h>
 
 #include <libopencm3/lpc43xx/ipc.h>
 #include <libopencm3/lpc43xx/m4/nvic.h>
@@ -66,8 +67,16 @@
 #include "selftest.h"
 #include "delay.h"
 
-// CUSTOM IMPORTS
 #include "uart.h"
+
+#include "protocol.h"
+
+/* DWT cycle counter — used for USB receive timeout */
+#define SAFE_DEMCR        (*((volatile uint32_t*)0xE000EDFC))
+#define SAFE_DWT_CONTROL  (*((volatile uint32_t*)0xE0001000))
+#define SAFE_DWT_CYCCNT   (*((volatile uint32_t*)0xE0001004))
+#define SAFE_TRCENA       (1U << 24)
+#define SAFE_CYCCNTENA    (1U << 0)
 
 extern uint32_t __m0_start__;
 extern uint32_t __m0_end__;
@@ -354,7 +363,7 @@ int main(void)
 	fpga_if_xcvr_selftest();
 #endif
 
-	uart_printf("HackRF Started\n");
+	uart_printf("HackRF Started\n\r");
 
 	bool operacake_allow_gpio;
 	if (hackrf_ui()->operacake_gpio_compatible()) {
@@ -370,20 +379,17 @@ int main(void)
 		clkin_detect_init();
 	}
 
-	typedef enum {
-		STATE_RX,
-		STATE_TX
-	} radio_state_t;
-	
+	typedef enum { STATE_RX, STATE_TX } radio_state_t;
+
 	static radio_state_t state = STATE_RX;
 	bool RX_data = false;
 	state = STATE_RX;
 	if (mac_device_id == 0) {
-		state = STATE_TX;   // ring starter
+		state = STATE_TX; // ring starter
 		led_off(LED2);
 		led_on(LED3);
 	} else {
-		state = STATE_RX;   // everyone else listens
+		state = STATE_RX; // everyone else listens
 		led_on(LED2);
 		led_off(LED3);
 	}
@@ -393,15 +399,70 @@ int main(void)
 	packet_t pkt_out = {0};
 	mac_frame_t frame = {0};
 	uint8_t dst = (mac_device_id + 1) % N;
-	uint8_t custom_data[] = CUSTOM_BYTE_PATTERN;
+	static uint8_t custom_data[0];
+
+	usb_transfer_state_t tx_state = {0};
+	tx_state.transfer_done = false;
+	usb_transfer_state_t rx_state = {0};
+	rx_state.transfer_done = false;
 
 	memcpy(pkt_out.data, custom_data, sizeof(custom_data));
-	pkt_out.len = sizeof(custom_data);
+	pkt_out.len = 0;
 	bool resend = false;
 	bool last_sender = false;
+	uint32_t passive_idle_count = 0; /* consecutive RX misses while last_sender=false */
 
+	extern volatile bool usb_receive_ready;
+	extern volatile bool usb_send_ready;
+
+	extern volatile bool usb_receive_queued;
+	extern volatile bool usb_send_queued;
+
+	uint8_t rx_header_buffer[USB_HEADER_SIZE];
+	uint8_t tx_header_buffer[USB_HEADER_SIZE];
+
+	/* Establish the FPGA link before entering the main loop.
+	 * The receive path must deliver OP_POLL to the bridge, which will
+	 * stage OP_READY in response. Wait until that response is available.
+	 */
+
+	bool handshake_complete = false;
+	while (!handshake_complete) {
+		usb_receive_ready = false;
+		usb_receive_queued = false;
+		uart_printf("QUEUE RECEIVE OP_READY\n\r");
+		while (!usb_receive_ready) {
+			usb_transfer_schedule_out_block(
+				&usb_endpoint_bulk_out,
+				rx_header_buffer,
+				USB_HEADER_SIZE,
+				transceiver_bulk_transfer_out_complete,
+				NULL);
+		}
+
+		uart_printf("header0 = 0x%02x\n\r", rx_header_buffer[0]);
+		uart_printf("header1 = 0x%02x\n\r", rx_header_buffer[1]);
+		if (rx_header_buffer[0] == OP_POLL) {
+			tx_header_buffer[0] = OP_READY;
+			tx_header_buffer[1] = 0;
+
+			usb_send_ready = false;
+			usb_send_queued = false;
+			uart_printf("QUEUE SEND OP_READY\n\r");
+			usb_transfer_schedule_in_block(
+				&usb_endpoint_bulk_in,
+				tx_header_buffer,
+				USB_HEADER_SIZE,
+				transceiver_bulk_transfer_in_complete,
+				NULL);
+			while (!usb_send_ready) {
+				__asm__("nop");
+			}
+			handshake_complete = true;
+		}
+	}
+	uint32_t i = 0;
 	while (1) {
-
 		transceiver_request_t request;
 
 		// Briefly disable USB interrupt so that we can
@@ -410,46 +471,208 @@ int main(void)
 		// changed together by request_transceiver_mode()
 		// called from the USB ISR.
 
-/* 		nvic_disable_irq(NVIC_USB0_IRQ);
+		/* 		nvic_disable_irq(NVIC_USB0_IRQ);
 		request = transceiver_request;
 		nvic_enable_irq(NVIC_USB0_IRQ); */
-		
 
 		switch (state) {
-			case STATE_RX:
-				RX_data = phy_rx_step(&pkt_in, &frame); // return values: false = nothing receive, timout ; true = data received
-				if(RX_data == false && last_sender == true){
-					phy_tx_step(&pkt_out, dst);
-					last_sender = true;
-				}
-				if(RX_data == true){ // If you receive something, it means that you were not the last sender anymore
-					last_sender = false;
-				}
-				break;
-			case STATE_TX:
+		case STATE_RX:
+			uart_printf("\n\r\n\r\n\r\n\rReceiving data loop: %i\n\r", i++);
+			RX_data = phy_rx_step(
+				&pkt_in,
+				&frame); // return values: false = nothing receive, timout ; true = data received
+			if (RX_data == 0 && last_sender == true) {
 				phy_tx_step(&pkt_out, dst);
 				last_sender = true;
+				passive_idle_count = 0;
+				uart_printf("Retransmitting...\n\r");
 				break;
+			}
+			/* Passive deadlock: both sides set last_sender=false after
+			 * receiving simultaneously, so neither retransmits.
+			 * Device 0 reclaims the token after 5 idle misses; device 1
+			 * uses a longer window (20) to avoid a simultaneous re-start. */
+			if (RX_data == 0 && last_sender == false) {
+				passive_idle_count++;
+				uint32_t threshold = (mac_device_id == 0) ? 5u : 20u;
+				if (passive_idle_count >= threshold) {
+					passive_idle_count = 0;
+					last_sender = true; /* re-claim token; retransmit next miss */
+					uart_printf("Passive-idle restart (dev=%d)\n\r", mac_device_id);
+				}
+				break;
+			}
+			passive_idle_count = 0;
+			if (RX_data == 1 ||
+			    RX_data ==
+				    2) { // If you receive something, it means that you were not the last sender anymore
+				uart_printf(
+					"Received 0x%02x bytes of data from other SDR (only first 6 printed): 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x\n\r",
+					frame.payload_size,
+					frame.payload[0],
+					frame.payload[1],
+					frame.payload[2],
+					frame.payload[3],
+					frame.payload[4],
+					frame.payload[5]);
 
-			#ifndef PRALINE
-				case TRANSCEIVER_MODE_CPLD_UPDATE:
-					cpld_update();
-					break;
-			#endif
-				default:
-					break;
-		
-	}
+				if (last_sender ==
+				    true) { // You were the last sender, and data got received, now you can fill the TX buffer again
+					last_sender = false;
 
-	if(RX_data == true){
-		RX_data = false;
-		state = STATE_TX;
+					uint8_t payload_size = 0;
+
+					tx_header_buffer[0] = OP_REQ_SLOT;
+					tx_header_buffer[1] = payload_size;
+					uart_printf(
+						"Requesting new data from FPGA payload = 0x%02x, 0x%02x\n\r",
+						tx_header_buffer[0],
+						tx_header_buffer[1]);
+
+					usb_transfer_schedule_in_block(
+						&usb_endpoint_bulk_in,
+						tx_header_buffer,
+						USB_HEADER_SIZE,
+						transceiver_bulk_transfer_in_complete,
+						NULL);
+					while (!usb_send_ready) {
+						__asm__("nop");
+					}
+
+					uint8_t rx_buffer[258] = {0};
+					// After requesting the data, receive the data from the FPGA, which will be sent by the FPGA in response to the OP_REQ_SLOT request
+					// First receive the header to learn the payload size, then receive the payload
+					usb_receive_ready = false;
+					SAFE_DEMCR |= SAFE_TRCENA;
+					SAFE_DWT_CONTROL |= SAFE_CYCCNTENA;
+					uint32_t usb_recv_t0 = SAFE_DWT_CYCCNT;
+					bool usb_recv_timed_out = false;
+					while (!usb_receive_ready) {
+						usb_transfer_schedule_out_block(
+							&usb_endpoint_bulk_out,
+							rx_buffer,
+							258,
+							transceiver_bulk_transfer_out_complete,
+							NULL);
+						/* ~100 ms at 204 MHz */
+						if ((SAFE_DWT_CYCCNT - usb_recv_t0) > 20400000U) {
+							usb_recv_timed_out = true;
+							break;
+						}
+					}
+					if (usb_recv_timed_out) {
+						last_sender = true;
+						usb_endpoint_flush(&usb_endpoint_bulk_out);
+						usb_receive_ready = false;
+						/* Treat as empty OP_DATA so the rest of the code
+						 * continues normally with payload length = 0. */
+						rx_buffer[0] = 0x10;
+						rx_buffer[1] = 0x00;
+						uart_printf("USB recv timeout: treating as empty payload\n\r");
+					}
+
+					memcpy(rx_header_buffer, rx_buffer, 2);
+
+					
+
+					if (rx_header_buffer[0] == 0x10) {
+						uint8_t *payload = rx_buffer + 2;
+						uint8_t ctrl_payload_size =
+							rx_header_buffer[1];
+
+						usb_receive_ready = false;
+						uart_printf(
+							"Received 0x%02x bytes of data from FPGA (only first 6 printed): [0x%02x, 0x%02x], 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x\n\r",
+							ctrl_payload_size,
+							rx_header_buffer[0],
+							rx_header_buffer[1],
+							payload[0],
+							payload[1],
+							payload[2],
+							payload[3],
+							payload[4],
+							payload[5]);
+
+						// Store the received data into pkt_out for transmission
+						memcpy(pkt_out.data,
+						       payload,
+						       ctrl_payload_size);
+						pkt_out.len = ctrl_payload_size;
+					}
+				}
+
+				if (frame.rx ==
+				    mac_device_id) { // If the received frame is for you, send the data to the FPGA
+
+					// Send data to the FPGA, because data received is for us
+					uint8_t size = frame.payload_size;
+					uart_printf(
+						"Data received for %x, preparing to send to FPGA, payload size = %d\n\r",
+						frame.rx,
+						size);
+					if (size > MAX_PAYLOAD_BYTES) {
+						size = MAX_PAYLOAD_BYTES;
+					}
+					uint8_t size_with_header = size + USB_HEADER_SIZE;
+					uint8_t tx_buffer
+						[MAX_PAYLOAD_BYTES + USB_HEADER_SIZE];
+
+					// Header
+					tx_buffer[0] = OP_DATA;
+					tx_buffer[1] = size;
+					// Payload
+					memcpy(&tx_buffer[USB_HEADER_SIZE],
+					       frame.payload,
+					       size);
+
+					// USB send data from SDR to FPGA
+					uart_printf(
+						"Sending first 6 bytes of new data to FPGA payload: [0x%02x, 0x%02x], 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x\n\r",
+						tx_buffer[0],
+						tx_buffer[1],
+						tx_buffer[2],
+						tx_buffer[3],
+						tx_buffer[4],
+						tx_buffer[5],
+						tx_buffer[6],
+						tx_buffer[7]);
+
+					usb_send_ready = false;
+					usb_transfer_schedule_in_block(
+						&usb_endpoint_bulk_in,
+						tx_buffer,
+						size_with_header,
+						transceiver_bulk_transfer_in_complete,
+						NULL);
+					while (!usb_send_ready) {
+						__asm__("nop");
+					}
+				}
+			}
+			break;
+
+		case STATE_TX:
+			uart_printf("Transmitting data loop: 0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\n\r",pkt_out.data[0], pkt_out.data[1], pkt_out.data[2], pkt_out.data[3], pkt_out.data[4], pkt_out.data[5]);
+			phy_tx_step(&pkt_out, dst);
+			last_sender = true;
+			break;
+
+#ifndef PRALINE
+		case TRANSCEIVER_MODE_CPLD_UPDATE:
+			cpld_update();
+			break;
+#endif
+		default:
+			break;
 		}
-		else{
-		state = STATE_RX;
+
+		if (RX_data == 1) {
+			state = STATE_TX;
+		} else {
+			state = STATE_RX;
+		}
+		RX_data = 0;
 	}
-}
 
-return 0;
+	return 0;
 }
-

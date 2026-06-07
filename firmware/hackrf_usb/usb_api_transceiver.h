@@ -34,6 +34,10 @@ typedef struct {
 	uint32_t seq;
 } transceiver_request_t;
 
+typedef struct {
+    volatile bool transfer_done;
+} usb_transfer_state_t;
+
 extern volatile transceiver_request_t transceiver_request;
 
 usb_request_status_t usb_vendor_request_set_transceiver_mode(
@@ -84,6 +88,16 @@ void tx_mode(uint32_t seq);
 void off_mode(uint32_t seq);
 void phy_tx_step(packet_t* pkt_out, uint8_t dst);
 bool phy_rx_step(packet_t* pkt_in, mac_frame_t* frame);
+void transceiver_bulk_transfer_complete(void* user_data, unsigned int bytes_transferred);
+void transceiver_bulk_transfer_in_complete(void* user_data, unsigned int bytes_transferred);
+void transceiver_bulk_transfer_out_complete(void* user_data, unsigned int bytes_transferred);
+
+extern volatile bool usb_send_ready;
+extern volatile bool usb_receive_ready;
+extern volatile bool usb_send_queued;
+extern volatile bool usb_receive_queued;
+
+
 
 void init_rx_lookup_table(void);
 

@@ -31,6 +31,7 @@
 #include "locking.h"
 #include "usb.h"
 #include "usb_queue.h"
+#include "./../hackrf_usb/uart.h"
 
 usb_queue_t* endpoint_queues[12] = {};
 
@@ -85,9 +86,11 @@ static usb_transfer_t* allocate_transfer(usb_queue_t* const queue)
 /* Place a transfer in the free list */
 static void free_transfer(usb_transfer_t* const transfer)
 {
+			#include "./../hackrf_usb/uart.h"
 	usb_queue_t* const queue = transfer->queue;
 	bool aborted;
 	do {
+		// uart_printf("usb_queue_transfer_complete called for endpoint 0x%02x\n\r", transfer);
 		transfer->next =
 			(void*) load_exclusive((uint32_t*) &queue->free_transfers);
 		aborted = store_exclusive(
@@ -137,12 +140,15 @@ int usb_transfer_schedule(
 	void* const data,
 	const uint32_t maximum_length,
 	const transfer_completion_cb completion_cb,
-	void* const user_data)
+	void* user_data)
 {
 	usb_queue_t* const queue = endpoint_queue(endpoint);
 	usb_transfer_t* const transfer = allocate_transfer(queue);
 	if (transfer == NULL) {
 		return -1;
+	}
+	if(endpoint->address == 0x02 || endpoint->address == 0x82){
+		// uart_printf("Scheduling transfer for endpoint 0x%02x\n\r", endpoint->address);
 	}
 	usb_transfer_descriptor_t* const td = &transfer->td;
 
@@ -161,17 +167,52 @@ int usb_transfer_schedule(
 	transfer->maximum_length = maximum_length;
 	transfer->completion_cb = completion_cb;
 	transfer->user_data = user_data;
+	//uart_printf("td=%x, received callback=%x\n\r", td, completion_cb);
 
 	cm_disable_interrupts();
 	usb_transfer_t* tail = endpoint_queue_transfer(transfer);
 	if (tail == NULL) {
 		// The queue is currently empty, we need to re-prime
 		usb_endpoint_schedule_wait(queue->endpoint, &transfer->td);
+		if(endpoint->address == 0x02 || endpoint->address == 0x82){
+			// uart_printf("QUEUE is empty, we need to reprime\n\r");
+	}
 	} else {
 		// The queue is currently running, try to append
 		usb_endpoint_schedule_append(queue->endpoint, &tail->td, &transfer->td);
+		if(endpoint->address == 0x02 || endpoint->address == 0x82){
+			// uart_printf("QUEUE is running, we need to try to append\n\r");
+	}
 	}
 	cm_enable_interrupts();
+			if(endpoint->address == 0x02 || endpoint->address == 0x82){
+				// uart_printf("interrupts restored for endpoint 0x%02x\n\r", endpoint->address);
+	}
+
+	
+	return 0;
+}
+
+int usb_transfer_schedule_out_block(
+	const usb_endpoint_t* const endpoint,
+	void* const data,
+	const uint32_t maximum_length,
+	const transfer_completion_cb completion_cb,
+	void* user_data)
+{
+	int ret;
+	extern volatile bool usb_receive_queued;
+	usb_receive_queued = true;
+	// uart_printf("Scheduling OUT transfer\n\r");
+	do {
+		// uart_printf("Attempting to schedule OUT transfer\n\r");
+		ret = usb_transfer_schedule(
+			endpoint,
+			data,
+			maximum_length,
+			completion_cb,
+			user_data);
+	} while (ret == -1);
 	return 0;
 }
 
@@ -180,9 +221,30 @@ int usb_transfer_schedule_block(
 	void* const data,
 	const uint32_t maximum_length,
 	const transfer_completion_cb completion_cb,
-	void* const user_data)
+	void* user_data)
 {
 	int ret;
+	do {
+		ret = usb_transfer_schedule(
+			endpoint,
+			data,
+			maximum_length,
+			completion_cb,
+			user_data);
+	} while (ret == -1);
+	return 0;
+}
+
+int usb_transfer_schedule_in_block(
+	const usb_endpoint_t* const endpoint,
+	void* const data,
+	const uint32_t maximum_length,
+	const transfer_completion_cb completion_cb,
+	void* user_data)
+{
+	int ret;
+	extern volatile bool usb_send_queued;
+	usb_send_queued = true;
 	do {
 		ret = usb_transfer_schedule(
 			endpoint,
@@ -210,7 +272,6 @@ void usb_queue_transfer_complete(usb_endpoint_t* const endpoint)
 
 	while (transfer != NULL) {
 		uint8_t status = transfer->td.total_bytes;
-
 		// Check for failures
 		if (status & USB_TD_DTD_TOKEN_STATUS_HALTED ||
 		    status & USB_TD_DTD_TOKEN_STATUS_BUFFER_ERROR ||
@@ -219,25 +280,37 @@ void usb_queue_transfer_complete(usb_endpoint_t* const endpoint)
 			while (1) {}
 		}
 
+		//uart_printf("td.total_bytes = %08lx\n\r",transfer->td.total_bytes);
 		// Still not finished
 		if (status & USB_TD_DTD_TOKEN_STATUS_ACTIVE) {
 			break;
 		}
-
 		// Advance the head. We need to do this before invoking the completion
 		// callback as it might attempt to schedule a new transfer
-		queue->active = transfer->next;
+		// ONLY NOW advance queue
 		usb_transfer_t* next = transfer->next;
+		if(endpoint->address == 0x02 || endpoint->address == 0x82){
+			// uart_printf("Transfer complete for endpoint 0x%02x, invoking callback\n\r", endpoint->address);
+	}
+
 
 		// Invoke completion callback
 		unsigned int total_bytes =
 			(transfer->td.total_bytes & USB_TD_DTD_TOKEN_TOTAL_BYTES_MASK) >>
 			USB_TD_DTD_TOKEN_TOTAL_BYTES_SHIFT;
 		unsigned int transferred = transfer->maximum_length - total_bytes;
+
+
+		// uart_printf("callback=%x\n\r", transfer->completion_cb);
 		if (transfer->completion_cb) {
+			//uart_printf("callback=%x\n\r", transfer->completion_cb);
 			transfer->completion_cb(transfer->user_data, transferred);
 		}
 
+		queue->active = next;
+		//uart_printf("transfer_done=true;\n\r");
+		endpoint->transfer_done = true;
+		
 		// Advance head and free transfer
 		free_transfer(transfer);
 		transfer = next;
