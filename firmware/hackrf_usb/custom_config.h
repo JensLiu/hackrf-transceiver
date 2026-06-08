@@ -99,7 +99,7 @@ static const uint8_t mac_device_id = 0x01;
 #define MAC_MAX_FRAME_SIZE   (MAC_HEADER_SIZE + MAC_MAX_PAYLOAD) // in Bytes
 #define MAC_MAX_FRAME_SIZE_BITS         (MAC_MAX_FRAME_SIZE*8) // in BITS
 
-#define USB_HEADER_SIZE    2
+#define USB_HEADER_SIZE    3
 
 // If we decide to add CRC later 
 //#define MAC_CRC_SIZE         2

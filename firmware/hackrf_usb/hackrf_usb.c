@@ -572,100 +572,62 @@ int main(void)
 					}
 				}
 
-				// Now that the host has the received frame and can
-				// generate a response, ask for the next TX payload.
-				if (last_sender ==
-				    true) { // You were the last sender, and data got received, now you can fill the TX buffer again
-					last_sender = false;
-
-					uint8_t payload_size = 0;
-
-					tx_header_buffer[0] = OP_REQ_SLOT;
-					tx_header_buffer[1] = payload_size;
-					tx_header_buffer[2] = mac_device_id;
-					uart_printf(
-						"Requesting new data from FPGA payload = 0x%02x, 0x%02x\n\r",
-						tx_header_buffer[0],
-						tx_header_buffer[1]);
-
-					usb_transfer_schedule_in_block(
-						&usb_endpoint_bulk_in,
-						tx_header_buffer,
-						USB_HEADER_SIZE,
-						transceiver_bulk_transfer_in_complete,
-						NULL);
-					while (!usb_send_ready) {
-						__asm__("nop");
-					}
-
-					uint8_t rx_buffer[258] = {0};
-					// After requesting the data, receive the data from the FPGA, which will be sent by the FPGA in response to the OP_REQ_SLOT request
-					// First receive the header to learn the payload size, then receive the payload
-					usb_receive_ready = false;
-					SAFE_DEMCR |= SAFE_TRCENA;
-					SAFE_DWT_CONTROL |= SAFE_CYCCNTENA;
-					uint32_t usb_recv_t0 = SAFE_DWT_CYCCNT;
-					bool usb_recv_timed_out = false;
-					while (!usb_receive_ready) {
-						usb_transfer_schedule_out_block(
-							&usb_endpoint_bulk_out,
-							rx_buffer,
-							258,
-							transceiver_bulk_transfer_out_complete,
-							NULL);
-						/* ~200 ms at 204 MHz — host needs time to process
-						 * the just-delivered frame and queue a response. */
-						if ((SAFE_DWT_CYCCNT - usb_recv_t0) > 40800000U) {
-							usb_recv_timed_out = true;
-							break;
-						}
-					}
-					if (usb_recv_timed_out) {
-						last_sender = true;
-						usb_endpoint_flush(&usb_endpoint_bulk_out);
-						usb_receive_ready = false;
-						/* Treat as empty OP_DATA so the rest of the code
-						 * continues normally with payload length = 0. */
-						rx_buffer[0] = 0x10;
-						rx_buffer[1] = 0x00;
-						rx_buffer[2] = mac_device_id; // So it is not for anybody
-						uart_printf("USB recv timeout: treating as empty payload\n\r");
-					}
-
-					memcpy(rx_header_buffer, rx_buffer, USB_HEADER_SIZE);
-
-					if (rx_header_buffer[0] == 0x10) {
-						uint8_t *payload = rx_buffer + USB_HEADER_SIZE;
-						uint8_t ctrl_payload_size =
-							rx_header_buffer[1];
-						dst = rx_header_buffer[2];
-
-						usb_receive_ready = false;
-						uart_printf(
-							"Received 0x%02x bytes of data from FPGA (only first 6 printed): [0x%02x, 0x%02x, 0x%02x], 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x\n\r",
-							ctrl_payload_size,
-							rx_header_buffer[0],
-							rx_header_buffer[1],
-							rx_header_buffer[2],
-							payload[0],
-							payload[1],
-							payload[2],
-							payload[3],
-							payload[4],
-							payload[5]);
-
-						// Store the received data into pkt_out for transmission
-						memcpy(pkt_out.data,
-						       payload,
-						       ctrl_payload_size);
-						pkt_out.len = ctrl_payload_size;
-						dst = rx_header_buffer[2];
-					}
-				}
+				/* TX data for the next slot is loaded in STATE_TX via
+				 * the OP_READY/OP_DATA exchange — nothing to do here. */
+				last_sender = false;
 			}
 			break;
 
 		case STATE_TX:
+			/* Issue one credit to the FPGA (responds to its pending OP_POLL),
+			 * then wait up to ~200 ms for it to deliver the next OP_DATA.
+			 * This replaces the old OP_REQ_SLOT handshake. */
+			tx_header_buffer[0] = OP_READY;
+			tx_header_buffer[1] = 0;
+			tx_header_buffer[2] = 0;
+			usb_send_ready = false;
+			usb_transfer_schedule_in_block(
+				&usb_endpoint_bulk_in,
+				tx_header_buffer,
+				USB_HEADER_SIZE,
+				transceiver_bulk_transfer_in_complete,
+				NULL);
+			while (!usb_send_ready) { __asm__("nop"); }
+
+			{
+				uint8_t fpga_rx_buf[MAX_PAYLOAD_BYTES + USB_HEADER_SIZE];
+				memset(fpga_rx_buf, 0, sizeof(fpga_rx_buf));
+				usb_receive_ready = false;
+				SAFE_DEMCR     |= SAFE_TRCENA;
+				SAFE_DWT_CONTROL |= SAFE_CYCCNTENA;
+				uint32_t t0 = SAFE_DWT_CYCCNT;
+				bool timed_out = false;
+				while (!usb_receive_ready) {
+					usb_transfer_schedule_out_block(
+						&usb_endpoint_bulk_out,
+						fpga_rx_buf,
+						sizeof(fpga_rx_buf),
+						transceiver_bulk_transfer_out_complete,
+						NULL);
+					if ((SAFE_DWT_CYCCNT - t0) > 40800000U) { /* ~200 ms */
+						timed_out = true;
+						break;
+					}
+				}
+				if (!timed_out && fpga_rx_buf[0] == OP_DATA) {
+					uint8_t payload_size = fpga_rx_buf[1];
+					if (payload_size > MAX_PAYLOAD_BYTES)
+						payload_size = MAX_PAYLOAD_BYTES;
+					dst = fpga_rx_buf[2];
+					memcpy(pkt_out.data, fpga_rx_buf + USB_HEADER_SIZE, payload_size);
+					pkt_out.len = payload_size;
+					uart_printf("FPGA payload loaded: len=%u dst=0x%02x\n\r",
+						payload_size, dst);
+				} else if (timed_out) {
+					uart_printf("FPGA payload timeout, retransmitting previous\n\r");
+				}
+			}
+
 			uart_printf("Transmitting data loop: 0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\n\r",pkt_out.data[0], pkt_out.data[1], pkt_out.data[2], pkt_out.data[3], pkt_out.data[4], pkt_out.data[5]);
 			phy_tx_step(&pkt_out, dst);
 			last_sender = true;
