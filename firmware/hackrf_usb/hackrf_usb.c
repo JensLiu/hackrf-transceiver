@@ -442,9 +442,11 @@ int main(void)
 
 		uart_printf("header0 = 0x%02x\n\r", rx_header_buffer[0]);
 		uart_printf("header1 = 0x%02x\n\r", rx_header_buffer[1]);
+		uart_printf("header2 = 0x%02x\n\r", rx_header_buffer[2]);
 		if (rx_header_buffer[0] == OP_POLL) {
 			tx_header_buffer[0] = OP_READY;
 			tx_header_buffer[1] = 0;
+			tx_header_buffer[2] = 0;
 
 			usb_send_ready = false;
 			usb_send_queued = false;
@@ -516,6 +518,62 @@ int main(void)
 					frame.payload[4],
 					frame.payload[5]);
 
+				// Deliver the received frame to the host FIRST so the
+				// dispatch thread can generate a response before we ask
+				// for new TX data via OP_REQ_SLOT below.
+				if (frame.rx ==
+				    mac_device_id) { // If the received frame is for you, send the data to the FPGA
+
+					// Send data to the FPGA, because data received is for us
+					uint8_t size = frame.payload_size;
+					uart_printf(
+						"Data received for %x, preparing to send to FPGA, payload size = %d\n\r",
+						frame.rx,
+						size);
+					if (size > MAX_PAYLOAD_BYTES) {
+						size = MAX_PAYLOAD_BYTES;
+					}
+					uint8_t size_with_header = size + USB_HEADER_SIZE;
+					uint8_t tx_buffer
+						[MAX_PAYLOAD_BYTES + USB_HEADER_SIZE];
+
+					// Header
+					tx_buffer[0] = OP_DATA;
+					tx_buffer[1] = size;
+					tx_buffer[2] = frame.rx;
+					// Payload
+					memcpy(&tx_buffer[USB_HEADER_SIZE],
+					       frame.payload,
+					       size);
+
+					// USB send data from SDR to FPGA
+					uart_printf(
+						"Sending first 6 bytes of new data to FPGA payload: [0x%02x, 0x%02x, 0x%02x], 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x\n\r",
+						tx_buffer[0],
+						tx_buffer[1],
+						tx_buffer[2],
+						tx_buffer[3],
+						tx_buffer[4],
+						tx_buffer[5],
+						tx_buffer[6],
+						tx_buffer[7],
+						tx_buffer[8]
+					);
+
+					usb_send_ready = false;
+					usb_transfer_schedule_in_block(
+						&usb_endpoint_bulk_in,
+						tx_buffer,
+						size_with_header,
+						transceiver_bulk_transfer_in_complete,
+						NULL);
+					while (!usb_send_ready) {
+						__asm__("nop");
+					}
+				}
+
+				// Now that the host has the received frame and can
+				// generate a response, ask for the next TX payload.
 				if (last_sender ==
 				    true) { // You were the last sender, and data got received, now you can fill the TX buffer again
 					last_sender = false;
@@ -524,6 +582,7 @@ int main(void)
 
 					tx_header_buffer[0] = OP_REQ_SLOT;
 					tx_header_buffer[1] = payload_size;
+					tx_header_buffer[2] = mac_device_id;
 					uart_printf(
 						"Requesting new data from FPGA payload = 0x%02x, 0x%02x\n\r",
 						tx_header_buffer[0],
@@ -554,8 +613,9 @@ int main(void)
 							258,
 							transceiver_bulk_transfer_out_complete,
 							NULL);
-						/* ~100 ms at 204 MHz */
-						if ((SAFE_DWT_CYCCNT - usb_recv_t0) > 20400000U) {
+						/* ~200 ms at 204 MHz — host needs time to process
+						 * the just-delivered frame and queue a response. */
+						if ((SAFE_DWT_CYCCNT - usb_recv_t0) > 40800000U) {
 							usb_recv_timed_out = true;
 							break;
 						}
@@ -568,24 +628,25 @@ int main(void)
 						 * continues normally with payload length = 0. */
 						rx_buffer[0] = 0x10;
 						rx_buffer[1] = 0x00;
+						rx_buffer[2] = mac_device_id; // So it is not for anybody
 						uart_printf("USB recv timeout: treating as empty payload\n\r");
 					}
 
-					memcpy(rx_header_buffer, rx_buffer, 2);
-
-					
+					memcpy(rx_header_buffer, rx_buffer, USB_HEADER_SIZE);
 
 					if (rx_header_buffer[0] == 0x10) {
-						uint8_t *payload = rx_buffer + 2;
+						uint8_t *payload = rx_buffer + USB_HEADER_SIZE;
 						uint8_t ctrl_payload_size =
 							rx_header_buffer[1];
+						dst = rx_header_buffer[2];
 
 						usb_receive_ready = false;
 						uart_printf(
-							"Received 0x%02x bytes of data from FPGA (only first 6 printed): [0x%02x, 0x%02x], 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x\n\r",
+							"Received 0x%02x bytes of data from FPGA (only first 6 printed): [0x%02x, 0x%02x, 0x%02x], 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x\n\r",
 							ctrl_payload_size,
 							rx_header_buffer[0],
 							rx_header_buffer[1],
+							rx_header_buffer[2],
 							payload[0],
 							payload[1],
 							payload[2],
@@ -598,54 +659,7 @@ int main(void)
 						       payload,
 						       ctrl_payload_size);
 						pkt_out.len = ctrl_payload_size;
-					}
-				}
-
-				if (frame.rx ==
-				    mac_device_id) { // If the received frame is for you, send the data to the FPGA
-
-					// Send data to the FPGA, because data received is for us
-					uint8_t size = frame.payload_size;
-					uart_printf(
-						"Data received for %x, preparing to send to FPGA, payload size = %d\n\r",
-						frame.rx,
-						size);
-					if (size > MAX_PAYLOAD_BYTES) {
-						size = MAX_PAYLOAD_BYTES;
-					}
-					uint8_t size_with_header = size + USB_HEADER_SIZE;
-					uint8_t tx_buffer
-						[MAX_PAYLOAD_BYTES + USB_HEADER_SIZE];
-
-					// Header
-					tx_buffer[0] = OP_DATA;
-					tx_buffer[1] = size;
-					// Payload
-					memcpy(&tx_buffer[USB_HEADER_SIZE],
-					       frame.payload,
-					       size);
-
-					// USB send data from SDR to FPGA
-					uart_printf(
-						"Sending first 6 bytes of new data to FPGA payload: [0x%02x, 0x%02x], 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x, 0x%02x\n\r",
-						tx_buffer[0],
-						tx_buffer[1],
-						tx_buffer[2],
-						tx_buffer[3],
-						tx_buffer[4],
-						tx_buffer[5],
-						tx_buffer[6],
-						tx_buffer[7]);
-
-					usb_send_ready = false;
-					usb_transfer_schedule_in_block(
-						&usb_endpoint_bulk_in,
-						tx_buffer,
-						size_with_header,
-						transceiver_bulk_transfer_in_complete,
-						NULL);
-					while (!usb_send_ready) {
-						__asm__("nop");
+						dst = rx_header_buffer[2];
 					}
 				}
 			}
