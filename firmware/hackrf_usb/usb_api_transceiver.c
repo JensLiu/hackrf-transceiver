@@ -653,7 +653,7 @@ void transceiver_bulk_transfer_in_complete(void* user_data, unsigned int bytes_t
 void transceiver_bulk_transfer_out_complete(void* user_data, unsigned int bytes_transferred)
 {
 	//uart_printf("CALLBACK CALLED\n\r");
-	uart_printf("OUT callback: %u bytes\n\r",bytes_transferred);
+	// uart_printf("OUT callback: %u bytes\n\r",bytes_transferred);
 	(void) user_data;
 	m0_state.m4_count += bytes_transferred;
 	usb_ready = true;
@@ -847,18 +847,21 @@ bool phy_rx_step(packet_t* pkt_in, mac_frame_t* frame)
 	led_off(LED3);
 	uint32_t waiting_for_preamble_since = 0;
 
-	/* Wall-clock safety: return 0 if no frame completes within ~1 second.
+	/* Wall-clock safety: return 0 if no frame completes within ~5 seconds.
 	 * The per-state timeout only counts in STATE_IDLE; if a spurious preamble
 	 * traps the FSM in STATE_REFINE_SYNC or STATE_LOCKED it would spin forever
-	 * without this guard. */
+	 * without this guard. Budget covers preamble search time plus decode time
+	 * for up to MAC_MAX_PAYLOAD-sized frames (a 1024-byte payload alone takes
+	 * ~1.7s to decode at TX_BIT_SAMPLES=1024 / TX_SAMPLE_RATE=5e6, so the old
+	 * 1s cap aborted larger frames before they could ever complete). */
 	SAFE_DEMCR     |= SAFE_TRCENA;
 	SAFE_DWT_CONTROL |= SAFE_CYCCNTENA;
 	uint32_t phy_rx_t0 = SAFE_DWT_CYCCNT;
 
 	while (data_received) {
 
-		if ((SAFE_DWT_CYCCNT - phy_rx_t0) > 204000000U) { /* ~1 s at 204 MHz */
-			uart_printf("phy_rx_step: 1s wall-clock timeout\n\r");
+		if ((SAFE_DWT_CYCCNT - phy_rx_t0) > 5020000000U) { /* ~5 s at 204 MHz */
+			// uart_printf("phy_rx_step: 1s wall-clock timeout\n\r");
 			mac_reset_rx();
 			return 0;
 		}

@@ -86,12 +86,12 @@ static uint32_t current_offset = 0;
 #define TX_PATTERN_MAX_BITS 64U
 
 // RING CONFIGURATION
-#define N 2
+#define N 3
 
 // ================= CONFIG =================
 
 // Device ID (change per node)
-static const uint8_t mac_device_id = 0x01;
+static const uint8_t mac_device_id = 0x02;
 
 // ================= MAC-PROTOCOL =================
 #define MAC_HEADER_SIZE      (14+1+1+1+3)      // preamble, TX, RX, nextTX, payloadsize (in Bytes)

@@ -163,7 +163,7 @@ int main(int argc, char** argv)
 	libusb_context* ctx = NULL;
 	libusb_device_handle* dev = NULL;
 
-	uint8_t rx[MAX_FRAME];
+	uint8_t rx[258];
 	int rx_len = 0;
 	int dev_index = 0;
 
@@ -191,7 +191,8 @@ int main(int argc, char** argv)
 	printf("Response ready frame rc=%d len=%d %02x %02x\n", rc, rx_len, rx[0], rx[1]);
 
 	int i = 0;
-    uint8_t* payload = NULL;
+	int seeded = 0;
+	uint8_t saved_payload[256] = {0};
 	uint8_t payload_size = 0;
 	while (1) {
 		uint8_t data_frame[258] = {0};
@@ -201,42 +202,33 @@ int main(int argc, char** argv)
 
 		if (rx[0] == 0x10) {
 			payload_size = rx[1];
-			payload = &rx[2]; // Assuming payload starts immediately after the header
-			print_hex("Payload: ", payload, payload_size);
+			memcpy(saved_payload, &rx[2], payload_size); // copy out: rx is reused on the next read
+			print_hex("Payload: ", saved_payload, payload_size);
 		}
 		if (rx[0] == 0x08) {
-			if (dev_index == 0 && i == 1) {
+			if (dev_index == 0 && !seeded) {
+				seeded = 1;
+				uint8_t seed[128];
+				for (int j = 0; j < 128; j++) {
+					seed[j] = (uint8_t) j;
+				}
 				data_frame[0] = 0x10; // Data
-				data_frame[1] = 0x06;
-				data_frame[2] = 0x9B;
-				data_frame[3] = 0x8D;
-				data_frame[4] = 0xD2;
-				data_frame[5] = 0xCE;
-				data_frame[6] = 0x58;
-				data_frame[7] = 0xB9;
-			} else if (payload_size == 0){
+				data_frame[1] = 128;
+				memcpy(&data_frame[2], seed, 128);
+			} else if (payload_size == 0) {
 				data_frame[0] = 0x10; // Data
-				data_frame[1] = payload_size;
-				data_frame[2] = 0;
-                data_frame[3] = 0;
-                data_frame[4] = 0;
-                data_frame[5] = 0;
-                data_frame[6] = 0;
-                data_frame[7] = 0;
-			}
-			else{
+				data_frame[1] = 0;
+			} else {
 				data_frame[0] = 0x10; // Data
 				data_frame[1] = payload_size;
-				data_frame[2] = payload[0]+1;
-                data_frame[3] = payload[1]+1;
-                data_frame[4] = payload[2]+1;
-                data_frame[5] = payload[3]+1;
-                data_frame[6] = payload[4]+1;
-                data_frame[7] = payload[5]+1;
+				for (int j = 0; j < payload_size; j++) {
+					data_frame[2 + j] = saved_payload[j] + 1;
+				}
 			}
 			fprintf(stderr,
 				"Received OP_REQ_SLOT, sending OP_DATA with payload\n");
-			if (bulk_write(dev, data_frame, 8) != 0) {
+			int frame_len = 2 + data_frame[1];
+			if (bulk_write(dev, data_frame, frame_len) != 0) {
 				fprintf(stderr, "Failed to send OP_DATA\n");
 				close_hackrf(ctx, dev);
 				return 1;

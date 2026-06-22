@@ -3,7 +3,7 @@
 #include <string.h>
 
 // Must match pkg_sdr_ctrl_protocol.sv
-#define MAX_PAYLOAD_BYTES 64
+#define MAX_PAYLOAD_BYTES 255
 
 typedef enum __attribute__((packed)) {
   OP_POLL     = 0x01,  // FPGA → SDR : are you ready?
